@@ -28,6 +28,47 @@ from router import route
 _STATUS_PATH = Path.home() / ".claude" / "local-agent" / "status.json"
 _CRASH_LOG_PATH = Path.home() / ".claude" / "local-agent" / "crash.log"
 
+# תקציב תווים כולל לקבצי הקשר שמצורפים לפרומפט (files=[...]).
+# מונע ניפוח לא מבוקר של קלט לענן (עלות) או חלון-הקשר של המודל המקומי.
+_MAX_CONTEXT_CHARS = 12000
+
+
+def _read_context(paths: list[str]) -> str:
+    """קורא קבצים שהתקבלו כהקשר (ה'משהו המהותי' שהיה חסר: המודל, מקומי או ענן,
+    לא ראה עד כה שום קוד אמיתי — רק את תיאור המשימה כטקסט חופשי).
+    חותך בעדינות אם חורג מהתקציב, ולא נכשל אם קובץ חסר/לא קריא."""
+    if not paths:
+        return ""
+    blocks = []
+    budget = _MAX_CONTEXT_CHARS
+    for p in paths:
+        if budget <= 0:
+            blocks.append(f"### {p}\n[skipped — context budget exhausted]")
+            continue
+        try:
+            text = Path(p).read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            blocks.append(f"### {p}\n[could not read: {e}]")
+            continue
+        if len(text) > budget:
+            text = text[:budget] + "\n... [truncated]"
+        budget -= len(text)
+        blocks.append(f"### {p}\n{text}")
+    return "\n\n".join(blocks)
+
+
+def _build_prompt(task: str, files: list[str]) -> str:
+    """מרכיב את הפרומפט שבאמת נשלח למודל: הקשר קבצים (אם יש) + המשימה.
+    הניתוב (route()) ממשיך לרוץ על ה-task הגולמי בלבד — הקשר קוד עלול להכיל
+    מילים שמבלבלות את זיהוי מילות-המפתח."""
+    ctx = _read_context(files)
+    if not ctx:
+        return task
+    return (
+        "RELEVANT FILE CONTEXT (existing code — match its style, imports and "
+        f"conventions):\n\n{ctx}\n\nTASK:\n{task}"
+    )
+
 
 def _log_crash(exc: BaseException) -> None:
     """שורת קריסה מלאה (traceback) ל-crash.log — נכתבת לפני שהשרת נופל."""
@@ -61,37 +102,45 @@ TOOL_MAP = {
 }
 
 
-def _run(prompt: str, tool: str, forced: str | None) -> str:
-    """מבצע קריאה אחת, רושם טלמטריה בנקודת-החנק, ומחזיר טקסט עם כותרת קצרה."""
+def _run(task: str, files: list[str], tool: str, forced: str | None) -> str:
+    """מבצע קריאה אחת, רושם טלמטריה בנקודת-החנק, ומחזיר טקסט עם כותרת קצרה.
+
+    הניתוב מחליט לפי ה-task הגולמי (קצר, ידידותי למילות-מפתח). ההרצה בפועל
+    משתמשת בפרומפט המורחב (task + הקשר קבצים, אם התקבל) — כך גם ההחלטה
+    ("cloud"/"local"/"chain") נשארת נקייה, וגם המודל שבפועל כותב קוד רואה
+    את הקוד האמיתי שהוא אמור להתאים אליו."""
     _write_status({"phase": "routing"})
 
     decision = None
     if forced:
         provider = forced
     else:
-        decision = route(prompt, CFG.cloud_threshold)
-        # chain רק כשמשתלם: priority מאשר, יש מודל מקומי, נראה ייצור-קוד מכני, והוחלט ענן.
-        if CFG.chain and CFG.local_model and decision.label == "cloud" and decision.codegen:
+        decision = route(task, CFG.cloud_threshold)
+        # chain הוא ברירת המחדל לכל דבר שנראה כמו ייצור-קוד: ענן מתכנן בקצרה
+        # (זול גם במחיר פרימיום כי הפלט קטן), מקומי כותב את הגוף (חינם).
+        # לא תלוי יותר בזה שה-score הצביע דווקא על ענן — "codegen" מספיק.
+        if CFG.chain and CFG.local_model and decision.codegen:
             provider = "chain"
         else:
             provider = decision.label
 
+    full_prompt = _build_prompt(task, files)
     _write_status({"phase": "calling", "provider": provider})
 
     start = time.perf_counter()
     ok, error = True, None
     try:
         if provider == "chain":
-            result = providers.chain(prompt, CFG)
+            result = providers.chain(full_prompt, CFG)
         elif provider == "cloud":
-            result = providers.ask_cloud(prompt, CFG)
+            result = providers.ask_cloud(full_prompt, CFG)
         else:
-            result = providers.ask_local_with_fallback(prompt, CFG)
+            result = providers.ask_local_with_fallback(full_prompt, CFG)
     except Exception as e:
         ok, error = False, str(e)
         latency_ms = (time.perf_counter() - start) * 1000
         _write_status({"phase": "error", "provider": provider, "error": str(e)})
-        _log(tool, provider, decision, prompt, latency_ms, None, ok, error)
+        _log(tool, provider, decision, task, latency_ms, None, ok, error)
         if not isinstance(e, RuntimeError):
             raise RuntimeError(str(e)) from e
         raise
@@ -103,7 +152,9 @@ def _run(prompt: str, tool: str, forced: str | None) -> str:
         "model": result.model,
         "latency_ms": round(latency_ms),
     })
-    _log(tool, provider, decision, prompt, latency_ms, result, ok, error)
+    # provider בפועל (result.provider) ולא רק ה-provider המתוכנן: אם ask_local_with_fallback
+    # קפץ לענן בשקט אחרי כשל מקומי, הטלמטריה חייבת לדעת שזאת עלות ענן אמיתית.
+    _log(tool, result.provider, decision, task, latency_ms, result, ok, error, routed_as=provider)
 
     tag = f"[{result.provider.upper()} {result.model} · {latency_ms / 1000:.1f}s"
     if decision is not None:
@@ -112,12 +163,13 @@ def _run(prompt: str, tool: str, forced: str | None) -> str:
     return f"{tag}\n\n{result.text}"
 
 
-def _log(tool, provider, decision, prompt, latency_ms, result, ok, error):
+def _log(tool, provider, decision, prompt, latency_ms, result, ok, error, routed_as=None):
     if not CFG.telemetry:
         return
     event = {
         "tool": tool,
-        "provider": provider,
+        "provider": provider,                       # מי בפועל שירת את הבקשה (לחישוב עלות)
+        "routed_as": routed_as if routed_as else provider,  # מה הניתוב תכנן במקור
         "route_score": decision.score if decision else None,
         "cloud_hits": decision.cloud_hits if decision else None,
         "local_hits": decision.local_hits if decision else None,
@@ -135,28 +187,57 @@ def _log(tool, provider, decision, prompt, latency_ms, result, ok, error):
     telemetry.record(event)
 
 
+_FILES_PROPERTY = {
+    "files": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "נתיבים לקבצים קיימים שרלוונטיים למשימה (למשל הקובץ שעורכים, "
+            "או קובץ דומה לסגנון). מומלץ מאוד למשימות שנוגעות בקוד אמיתי — "
+            "בלעדיהם המודל כותב 'עיוור', בלי לראות imports/סגנון/קונבנציות קיימות."
+        ),
+    }
+}
+
+
 @app.list_tools()
 async def list_tools() -> list[Tool]:
     return [
         Tool(
             name="dev",
             description="משימת פיתוח — מנותבת אוטומטית למקומי/ענן/chain לפי מורכבות וקדימות",
-            inputSchema={"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
+            inputSchema={
+                "type": "object",
+                "properties": {"task": {"type": "string"}, **_FILES_PROPERTY},
+                "required": ["task"],
+            },
         ),
         Tool(
             name="ask",
             description="שאלה טכנית — מנותבת אוטומטית",
-            inputSchema={"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]},
+            inputSchema={
+                "type": "object",
+                "properties": {"question": {"type": "string"}, **_FILES_PROPERTY},
+                "required": ["question"],
+            },
         ),
         Tool(
             name="local",
             description="שלח ישירות למודל המקומי (בלי ניתוב)",
-            inputSchema={"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]},
+            inputSchema={
+                "type": "object",
+                "properties": {"prompt": {"type": "string"}, **_FILES_PROPERTY},
+                "required": ["prompt"],
+            },
         ),
         Tool(
             name="cloud",
             description="שלח ישירות לקלוד בענן (בלי ניתוב)",
-            inputSchema={"type": "object", "properties": {"prompt": {"type": "string"}}, "required": ["prompt"]},
+            inputSchema={
+                "type": "object",
+                "properties": {"prompt": {"type": "string"}, **_FILES_PROPERTY},
+                "required": ["prompt"],
+            },
         ),
         Tool(
             name="stats",
@@ -176,12 +257,13 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
     arg_key, forced = TOOL_MAP[name]
     prompt = arguments.get(arg_key)
+    files = arguments.get("files") or []
     if not prompt:
         return [TextContent(type="text", text=f"[ERROR] Missing required argument: {arg_key}")]
 
     try:
         result = await asyncio.wait_for(
-            asyncio.to_thread(_run, prompt, name, forced),
+            asyncio.to_thread(_run, prompt, files, name, forced),
             timeout=CFG.timeout,
         )
     except asyncio.TimeoutError:

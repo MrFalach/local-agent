@@ -49,12 +49,6 @@ MODEL_CATALOG: list[tuple[str, int, list[str], str]] = [
     ("mistral:7b",            8,  ["general"],           "~4.1GB"),
 ]
 
-CLOUD_MODEL_BY_PRIORITY = {
-    "quality":  "claude-sonnet-4-6",
-    "cost":     "claude-sonnet-4-6",
-    "speed":    "claude-sonnet-4-6",
-    "balanced": "claude-sonnet-4-6",
-}
 SERVER_PATH = Path(__file__).resolve().parent / "server.py"
 
 
@@ -127,10 +121,12 @@ def ask_choice(prompt: str, options: list[tuple[str, str]], default_idx: int) ->
 # ---------- פעולות ----------
 
 def write_config(path: Path, priority: str, local_model: str) -> None:
+    # cloud_model לא נכתב כאן בכוונה — config.py גוזר אותו מ-priority
+    # (PRIORITY_PROFILES) בזמן טעינה, כך שיש מקור-אמת יחיד למיפוי priority→מודל
+    # ולא נוצר עותק שיכול להתיישן (זה בדיוק מה שקרה בעבר).
     data = {
         "priority":    priority,
         "local_model": local_model,
-        "cloud_model": CLOUD_MODEL_BY_PRIORITY[priority],
         "telemetry":   True,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -398,7 +394,9 @@ def main_global() -> None:
 
     path = config.GLOBAL_CONFIG if scope == "global" else config.PROJECT_CONFIG
     write_config(path, priority, local_model)
+    cloud_model = config.PRIORITY_PROFILES[priority]["cloud_model"]
     print(f"\nנכתב {path}")
+    print(f"  מודל ענן ל-{priority}: {cloud_model}")
     if not local_model:
         print(f"  מצב ענן בלבד. להוספת מודל מקומי: ollama pull {hw['model'] or 'qwen2.5-coder:7b'} → הרץ שוב")
     register(scope)
@@ -438,7 +436,9 @@ def main_project() -> None:
     local_model = _pick_model_q(hw_for_q, models, ollama_up, q_label="Q2")
 
     write_config(config.PROJECT_CONFIG, priority, local_model)
+    cloud_model = config.PRIORITY_PROFILES[priority]["cloud_model"]
     print(f"\nנכתב {config.PROJECT_CONFIG}")
+    print(f"  מודל ענן ל-{priority}: {cloud_model}")
     print("הפעל מחדש את קלוד קוד כדי שהשינויים ייכנסו לתוקף.")
 
 

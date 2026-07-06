@@ -75,12 +75,21 @@ def stats() -> str:
     cloud_share = 100 * pure_cloud / total
     chain_share = 100 * chain_count / total
 
+    # provider = מי בפועל שירת; routed_as = מה הניתוב תכנן. פער ביניהם = נפילה
+    # שקטה מ-local לענן אחרי כשל (ask_local_with_fallback) — עולה כסף אמיתי
+    # שלא תוכנן, וחשוב לדעת עליו כדי לכייל את הסף נכון.
+    fallbacks = sum(
+        1 for r in rows
+        if r.get("routed_as") == "local" and r.get("provider") not in (None, "local")
+    )
+
     lines_out = [
         f"local-agent — סיכום {total} קריאות",
         f"  פיצול ספקים : " + ", ".join(f"{k}={v}" for k, v in sorted(by_provider.items())),
         f"  נתח ענן     : {cloud_share:.0f}%  (chain: {chain_share:.0f}%)",
         f"  זמן p50/p95 : {_pct(latencies, 50):.0f}ms / {_pct(latencies, 95):.0f}ms",
         f"  cold-loads  : {cold}",
+        f"  נפילות local→cloud : {fallbacks}" + ("  ⚠ עולה יותר ממה שתוכנן" if fallbacks else ""),
         f"  שגיאות      : {errors}",
         f"  עלות ענן ~  : ${_est_cost(rows):.2f} (הערכה)",
     ]

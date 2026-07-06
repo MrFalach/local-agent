@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 CLOUD_SIGNALS = [
@@ -53,8 +54,24 @@ class RouteDecision:
     codegen: bool         # האם נראה כמו ייצור-קוד מכני (רלוונטי ל-chain)
 
 
+_SIGNAL_RE_CACHE: dict[str, re.Pattern] = {}
+
+
+def _signal_pattern(signal: str) -> re.Pattern:
+    """קומפילציה (עם קאש) של אות ל-regex עם גבולות מילה, כדי למנוע false-positive
+    כמו 'תעד' שנתפס בטעות בתוך 'תעדכן' (עדכון), 'תעודה' וכו'.
+    (?<!\\w)/(?!\\w) עובד גם על עברית כי \\w ב-Python תואם אותיות יוניקוד."""
+    pattern = _SIGNAL_RE_CACHE.get(signal)
+    if pattern is None:
+        # (?:es|s)? סובל ריבוי אנגלי פשוט (race condition/conditions, bottleneck/bottlenecks)
+        # בלי לפתוח מחדש את הבאג המקורי (תעד בתוך תעדכן) — זה לא נוגע לגבול ההתחלה.
+        pattern = re.compile(r"(?<!\w)" + re.escape(signal) + r"(?:es|s)?(?!\w)")
+        _SIGNAL_RE_CACHE[signal] = pattern
+    return pattern
+
+
 def _matched_signals(lower: str, signals: list[str]) -> list[str]:
-    return [s for s in signals if s in lower]
+    return [s for s in signals if _signal_pattern(s).search(lower)]
 
 
 def route(prompt: str, cloud_threshold: float = 0.45) -> RouteDecision:
@@ -70,7 +87,7 @@ def route(prompt: str, cloud_threshold: float = 0.45) -> RouteDecision:
     score = 0.5 if total == 0 else cloud_pts / total  # 0/0 = "לא יודע" → הסף מכריע
 
     label = "cloud" if score >= cloud_threshold else "local"
-    codegen = any(v in lower for v in CODEGEN_VERBS)
+    codegen = any(_signal_pattern(v).search(lower) for v in CODEGEN_VERBS)
 
     return RouteDecision(
         label=label,

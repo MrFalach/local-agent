@@ -28,22 +28,27 @@ PROJECT_CONFIG = Path.cwd() / ".local-agent.json"
 #   סף גבוה  → נשארים מקומי (חיסכון).
 # prompt ב-0/0 (לא מזוהה/עמום) מקבל score=0.5, ולכן:
 #   quality(0.25)→ענן,  cost(0.6)→מקומי,  balanced/speed(0.45)→ענן.
+#
+# cloud_model נגזר מכאן גם הוא — זה המקור היחיד לאמת למיפוי priority→מודל.
+# (בעבר setup.py החזיק עותק כפול שהתיישן לגרסת מודל לא תקפה; לא עוד.)
+# speed מקבל Haiku (מהיר וזול משמעותית) — שאר הפרופילים על Sonnet.
+# Opus שמור לעתיד (למשל quality על תוכנית max), עדיין לא כברירת מחדל.
 PRIORITY_PROFILES = {
-    "quality":  {"cloud_threshold": 0.25, "timeout": 60.0, "chain": True},   # Opus שמור ל-max בעתיד
-    "cost":     {"cloud_threshold": 0.60, "timeout": 45.0, "chain": True},
-    "speed":    {"cloud_threshold": 0.45, "timeout": 30.0, "chain": False},
-    "balanced": {"cloud_threshold": 0.45, "timeout": 45.0, "chain": True},
+    "quality":  {"cloud_threshold": 0.25, "timeout": 60.0, "chain": True,  "cloud_model": "claude-sonnet-5"},
+    "cost":     {"cloud_threshold": 0.60, "timeout": 45.0, "chain": True,  "cloud_model": "claude-sonnet-5"},
+    "speed":    {"cloud_threshold": 0.45, "timeout": 30.0, "chain": False, "cloud_model": "claude-haiku-4-5-20251001"},
+    "balanced": {"cloud_threshold": 0.45, "timeout": 45.0, "chain": True,  "cloud_model": "claude-sonnet-5"},
 }
 
 DEFAULTS = {
     "priority":        "cost",
     "local_model":     "qwen2.5-coder:7b",
-    "cloud_model":     "claude-sonnet-5",   # quality גם על סונט; Opus רק ל-max בעתיד
     "telemetry":       True,
     # שדות אופציונליים שגוברים על מה ש-priority גזר (None = "תגזור מ-priority"):
     "cloud_threshold": None,
     "timeout":         None,
     "chain":           None,
+    "cloud_model":     None,
 }
 
 # מיפוי שדה → משתנה סביבה. ANTHROPIC_API_KEY מטופל בנפרד ב-providers.
@@ -113,7 +118,7 @@ def load() -> Config:
     # priority גוזר את מה שלא הוגדר במפורש
     priority = merged["priority"] if merged["priority"] in PRIORITY_PROFILES else "balanced"
     profile = PRIORITY_PROFILES[priority]
-    for key in ("cloud_threshold", "timeout", "chain"):
+    for key in ("cloud_threshold", "timeout", "chain", "cloud_model"):
         if merged.get(key) is None:
             merged[key] = profile[key]
 

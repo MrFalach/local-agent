@@ -148,12 +148,14 @@ def chain(prompt: str, cfg: config.Config) -> ProviderResult:
     """ענן מתכנן בקצרה (יקר אך קטן) → מקומי מייצר את הגוף (חינם).
 
     הכלכלה עובדת רק בכיוון הזה: פלט-ענן קטן ויקר, גוף-קוד גדול וחינמי.
+    prompt כבר עשוי לכלול בלוק "RELEVANT FILE CONTEXT" (ר' server._build_prompt) —
+    לכן הוא לא נעטף כאן שוב ב-TASK נוסף, רק מצורפת אליו התכנית המאושרת.
     """
     plan = ask_cloud(prompt, cfg, max_tokens=600, system=_PLAN_SYSTEM)
 
     gen_prompt = (
-        f"Implement the following task.\n\nTASK:\n{prompt}\n\n"
-        f"APPROVED PLAN (follow it):\n{plan.text}"
+        f"{prompt}\n\n"
+        f"APPROVED PLAN (follow it, and match the existing code's style/conventions):\n{plan.text}"
     )
     body = ask_local_with_fallback(gen_prompt, cfg)
 

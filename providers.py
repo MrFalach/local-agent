@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import anthropic
 import ollama
@@ -21,7 +22,10 @@ from dotenv import load_dotenv
 
 import config
 
-load_dotenv()
+# path מפורש לתיקיית הסקריפט — לא ל-cwd. ה-MCP server נרשם גלובלית (~/.claude.json
+# עם נתיב מוחלט), ואז ה-cwd בזמן ריצה הוא תיקיית הפרויקט שבו קלוד קוד נפתח, לא
+# תיקיית local-agent — load_dotenv() ברירת-מחדל (מחפש מ-cwd) לא היה מוצא את ה-.env.
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 CODE_SYSTEM_PROMPT = (
     "You are a code generation assistant. "

@@ -3,7 +3,9 @@
 עיצוב:
 - מודל מקומי יחיד תושב (resident) — אין החלפת מודלים חמה שעולה 20-40 שניות.
   keep_alive=-1 שומר אותו טעון; warm_up() מחמם אותו בעליית השרת.
-- ask_cloud משתמש ב-prompt caching על ה-system prefix (חיסכון בעלות בקריאות חוזרות).
+- ask_cloud משתמש ב-prompt caching גם על ה-system prefix וגם על בלוק ה-context
+  (קבצים) בנפרד מה-task — כך קריאות חוזרות על אותו קובץ נהנות מהנחת cache
+  על הטוקנים הכבדים, לא רק על system prompt קטן.
 - כל ספק מחזיר ProviderResult עם ספירת טוקנים — בשביל טלמטריה אמיתית.
 - chain(): ענן מתכנן בקצרה (max_tokens קטן, יקר) → מקומי מייצר את הגוף (חינם).
 """
@@ -99,12 +101,31 @@ def ask_local_with_fallback(prompt: str, cfg: config.Config) -> ProviderResult:
 
 
 def ask_cloud(prompt: str, cfg: config.Config, max_tokens: int = 4096,
-              system: str | None = None) -> ProviderResult:
+              system: str | None = None, context: str | None = None) -> ProviderResult:
+    """context (אם יש) הוא בלוק תוכן נפרד עם cache_control משלו — לא מחורז
+    לתוך prompt. ככה קריאות חוזרות שמצרפות אותם קבצים (למשל כמה משימות
+    עוקבות על אותו קובץ) מקבלות הנחת cache על הטוקנים הכבדים של הקוד,
+    ולא רק על ה-system prompt הקטן של chain()."""
     model = cfg.cloud_model
+    if context:
+        content = [
+            {
+                "type": "text",
+                "text": (
+                    "RELEVANT FILE CONTEXT (existing code — match its style, "
+                    f"imports and conventions):\n\n{context}"
+                ),
+                "cache_control": {"type": "ephemeral"},
+            },
+            {"type": "text", "text": f"TASK:\n{prompt}"},
+        ]
+    else:
+        content = prompt
+
     kwargs = {
         "model": model,
         "max_tokens": max_tokens,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
     }
     if system:
         # prompt caching: ה-prefix היציב נשמר במטמון ומוזל בקריאות חוזרות.
@@ -123,12 +144,15 @@ def ask_cloud(prompt: str, cfg: config.Config, max_tokens: int = 4096,
     except Exception as e:
         raise RuntimeError(f"שגיאת מודל ענן: {e}") from e
 
-    if not message.content or not hasattr(message.content[0], "text"):
-        raise RuntimeError("תגובה לא צפויה ממודל הענן")
+    # content[0] אינו בהכרח בלוק הטקסט — כשתחשוב מורחב (extended thinking) פועל,
+    # ThinkingBlock מגיע קודם ואין לו .text. מאתרים את בלוקי הטקסט בפועל.
+    text_blocks = [b.text for b in message.content if getattr(b, "type", None) == "text"]
+    if not text_blocks:
+        raise RuntimeError(f"תגובה לא צפויה ממודל הענן (stop_reason={message.stop_reason})")
 
     usage = message.usage
     return ProviderResult(
-        text=message.content[0].text,
+        text="".join(text_blocks),
         provider="cloud",
         model=model,
         in_tokens=getattr(usage, "input_tokens", 0) or 0,
@@ -144,17 +168,22 @@ _PLAN_SYSTEM = (
 )
 
 
-def chain(prompt: str, cfg: config.Config) -> ProviderResult:
+def chain(prompt: str, cfg: config.Config, context: str | None = None) -> ProviderResult:
     """ענן מתכנן בקצרה (יקר אך קטן) → מקומי מייצר את הגוף (חינם).
 
     הכלכלה עובדת רק בכיוון הזה: פלט-ענן קטן ויקר, גוף-קוד גדול וחינמי.
-    prompt כבר עשוי לכלול בלוק "RELEVANT FILE CONTEXT" (ר' server._build_prompt) —
-    לכן הוא לא נעטף כאן שוב ב-TASK נוסף, רק מצורפת אליו התכנית המאושרת.
+    context מועבר בנפרד ל-ask_cloud (עם cache_control משלו) כדי ליהנות
+    מהנחת cache גם על שלב התכנון; המודל המקומי, לעומת זאת, אין לו caching
+    API מקביל — לכן מקבל שרשור טקסט רגיל.
     """
-    plan = ask_cloud(prompt, cfg, max_tokens=600, system=_PLAN_SYSTEM)
+    plan = ask_cloud(prompt, cfg, max_tokens=600, system=_PLAN_SYSTEM, context=context)
 
+    ctx_block = (
+        f"RELEVANT FILE CONTEXT (existing code — match its style, imports and "
+        f"conventions):\n\n{context}\n\n"
+    ) if context else ""
     gen_prompt = (
-        f"{prompt}\n\n"
+        f"{ctx_block}TASK:\n{prompt}\n\n"
         f"APPROVED PLAN (follow it, and match the existing code's style/conventions):\n{plan.text}"
     )
     body = ask_local_with_fallback(gen_prompt, cfg)
@@ -168,6 +197,45 @@ def chain(prompt: str, cfg: config.Config) -> ProviderResult:
         out_tokens=plan.out_tokens,
         cached_tokens=plan.cached_tokens,
     )
+
+
+# סיווג זעיר למקרה ה-0/0 של הראוטר (router.py): כשאף מילת-מפתח לא נורתה, ה-score
+# הקבוע 0.5 נותן לסף להטיל מטבע. מודל מקומי אמיתי, בחינם, מנחש טוב יותר ממילה קבועה.
+_CLASSIFY_SYSTEM = (
+    "Classify a coding task as exactly one word: LOCAL or CLOUD.\n"
+    "LOCAL = mechanical/simple: boilerplate, renaming, formatting, straightforward "
+    "additions, simple refactors.\n"
+    "CLOUD = needs real reasoning: architecture, security, tricky bugs, performance "
+    "tradeoffs, ambiguous design decisions.\n"
+    "Answer with exactly one word and nothing else."
+)
+
+
+def classify_local(task: str, cfg: config.Config) -> str | None:
+    """שאלת סיווג חד-מילתית וזולה למודל המקומי. נקראת רק כש-route() לא זיהה
+    שום אות (cloud_hits=local_hits=0) — לא בכל בקשה, כדי לא להוסיף השהיה
+    למקרים שהמילים כבר הכריעו בהם בבירור. נכשלת בשקט (None) כדי שהזרימה
+    הרגילה (הסף) תמשיך לעבוד אם אולמה לא זמין או התשובה לא ברורה."""
+    if not cfg.local_model:
+        return None
+    try:
+        resp = ollama.Client(timeout=min(cfg.timeout, 10.0)).chat(
+            model=cfg.local_model,
+            messages=[
+                {"role": "system", "content": _CLASSIFY_SYSTEM},
+                {"role": "user", "content": task},
+            ],
+            keep_alive=_KEEP_ALIVE,
+            options={"num_predict": 5},
+        )
+        word = (resp.message.content or "").strip().upper()
+        if "CLOUD" in word:
+            return "cloud"
+        if "LOCAL" in word:
+            return "local"
+    except Exception:
+        pass
+    return None
 
 
 def warm_up(cfg: config.Config) -> None:

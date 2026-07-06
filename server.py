@@ -116,6 +116,13 @@ def _run(task: str, files: list[str], tool: str, forced: str | None) -> str:
         provider = forced
     else:
         decision = route(task, CFG.cloud_threshold)
+        # 0/0: אף מילת-מפתח לא נורתה, וה-score הקבוע 0.5 משמעו שהסף מטיל מטבע.
+        # לפני שסומכים על ניחוש עיוור — שואלים את המודל המקומי עצמו (חינם, מהיר).
+        # לא רץ בכל בקשה, רק כשהניתוב המבוסס-מילים בעצמו לא יודע.
+        if CFG.local_model and decision.cloud_hits == 0 and decision.local_hits == 0:
+            guess = providers.classify_local(task, CFG)
+            if guess:
+                decision.label = guess
         # chain הוא ברירת המחדל לכל דבר שנראה כמו ייצור-קוד: ענן מתכנן בקצרה
         # (זול גם במחיר פרימיום כי הפלט קטן), מקומי כותב את הגוף (חינם).
         # לא תלוי יותר בזה שה-score הצביע דווקא על ענן — "codegen" מספיק.
@@ -124,18 +131,20 @@ def _run(task: str, files: list[str], tool: str, forced: str | None) -> str:
         else:
             provider = decision.label
 
-    full_prompt = _build_prompt(task, files)
     _write_status({"phase": "calling", "provider": provider})
 
     start = time.perf_counter()
     ok, error = True, None
     try:
         if provider == "chain":
-            result = providers.chain(full_prompt, CFG)
+            # context מועבר בנפרד (לא מחורז לתוך prompt) כדי לזכות ב-cache
+            # על קריאות עוקבות שמצרפות אותם קבצים — ר' providers.ask_cloud.
+            result = providers.chain(task, CFG, context=_read_context(files))
         elif provider == "cloud":
-            result = providers.ask_cloud(full_prompt, CFG)
+            result = providers.ask_cloud(task, CFG, context=_read_context(files))
         else:
-            result = providers.ask_local_with_fallback(full_prompt, CFG)
+            # למקומי אין caching API מקביל — שרשור טקסט רגיל מספיק.
+            result = providers.ask_local_with_fallback(_build_prompt(task, files), CFG)
     except Exception as e:
         ok, error = False, str(e)
         latency_ms = (time.perf_counter() - start) * 1000

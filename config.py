@@ -38,7 +38,7 @@ PRIORITY_PROFILES = {
 DEFAULTS = {
     "priority":        "cost",
     "local_model":     "qwen2.5-coder:7b",
-    "cloud_model":     "claude-sonnet-4-6",   # quality גם על סונט; Opus רק ל-max בעתיד
+    "cloud_model":     "claude-sonnet-5",   # quality גם על סונט; Opus רק ל-max בעתיד
     "telemetry":       True,
     # שדות אופציונליים שגוברים על מה ש-priority גזר (None = "תגזור מ-priority"):
     "cloud_threshold": None,

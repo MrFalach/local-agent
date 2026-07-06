@@ -75,7 +75,9 @@ def ask_local(prompt: str, cfg: config.Config) -> ProviderResult:
         messages = [{"role": "user", "content": prompt}]
 
     try:
-        resp = ollama.chat(model=model, messages=messages, keep_alive=_KEEP_ALIVE)
+        resp = ollama.Client(timeout=cfg.timeout).chat(
+            model=model, messages=messages, keep_alive=_KEEP_ALIVE
+        )
     except Exception as e:
         raise RuntimeError(f"שגיאת מודל מקומי ({model}): {e}") from e
 
@@ -86,6 +88,14 @@ def ask_local(prompt: str, cfg: config.Config) -> ProviderResult:
         in_tokens=getattr(resp, "prompt_eval_count", 0) or 0,
         out_tokens=getattr(resp, "eval_count", 0) or 0,
     )
+
+
+def ask_local_with_fallback(prompt: str, cfg: config.Config) -> ProviderResult:
+    """מנסה מודל מקומי; בכשל (timeout/שגיאת אולמה וכו') נופל לענן פעם אחת."""
+    try:
+        return ask_local(prompt, cfg)
+    except RuntimeError:
+        return ask_cloud(prompt, cfg)
 
 
 def ask_cloud(prompt: str, cfg: config.Config, max_tokens: int = 4096,
@@ -145,7 +155,7 @@ def chain(prompt: str, cfg: config.Config) -> ProviderResult:
         f"Implement the following task.\n\nTASK:\n{prompt}\n\n"
         f"APPROVED PLAN (follow it):\n{plan.text}"
     )
-    body = ask_local(gen_prompt, cfg)
+    body = ask_local_with_fallback(gen_prompt, cfg)
 
     # Only cloud (planning) tokens are counted for cost — local generation is free.
     return ProviderResult(

@@ -13,6 +13,7 @@ import asyncio
 import datetime
 import json
 import time
+import traceback
 from pathlib import Path
 
 from mcp.server import Server
@@ -25,6 +26,18 @@ import telemetry
 from router import route
 
 _STATUS_PATH = Path.home() / ".claude" / "local-agent" / "status.json"
+_CRASH_LOG_PATH = Path.home() / ".claude" / "local-agent" / "crash.log"
+
+
+def _log_crash(exc: BaseException) -> None:
+    """שורת קריסה מלאה (traceback) ל-crash.log — נכתבת לפני שהשרת נופל."""
+    try:
+        _CRASH_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _CRASH_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(f"\n--- {datetime.datetime.now().isoformat(timespec='seconds')} ---\n")
+            f.write("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    except Exception:
+        pass
 
 
 def _write_status(data: dict) -> None:
@@ -73,7 +86,7 @@ def _run(prompt: str, tool: str, forced: str | None) -> str:
         elif provider == "cloud":
             result = providers.ask_cloud(prompt, CFG)
         else:
-            result = providers.ask_local(prompt, CFG)
+            result = providers.ask_local_with_fallback(prompt, CFG)
     except Exception as e:
         ok, error = False, str(e)
         latency_ms = (time.perf_counter() - start) * 1000
@@ -188,4 +201,10 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as e:
+        _log_crash(e)
+        raise

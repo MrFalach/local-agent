@@ -1,0 +1,45 @@
+name: tests
+
+# Tests never call a real model and need no secrets, so they are safe to run on pull requests from forks.
+# The weekly run installs the newest allowed libraries, to catch a breaking release before a user does.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.deps }} libraries
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        deps: [newest]
+        include:
+          - { os: macos-latest, python: "3.13", deps: newest }
+          - { os: ubuntu-latest, python: "3.10", deps: oldest }
+    steps:
+      # Actions are pinned to a commit, so a moved tag cannot change what runs here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Install
+        run: |
+          uv venv --python ${{ matrix.python }}
+          uv pip install --resolution ${{ matrix.deps == 'oldest' && 'lowest-direct' || 'highest' }} -r requirements-dev.txt
+      - name: Test
+        run: uv run --no-project pytest -q

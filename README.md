@@ -1,5 +1,7 @@
 # local-agent
 
+[![tests](https://github.com/MrFalach/local-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/MrFalach/local-agent/actions/workflows/tests.yml)
+
 כלי שמפעיל את ה-AI שלך בחינם על המחשב שלך — וקורא לענן רק כשצריך.
 
 כשאתה עובד עם Claude Code, כל בקשה שלך עוברת דרך local-agent. הוא מחליט אוטומטית: משימה פשוטה (כתיבת קוד, ריפקטור, תיעוד) — מועברת למודל שרץ אצלך בחינם. משימה מורכבת (ארכיטקטורה, אבטחה, באג עמוק) — עולה לענן רק כשיש צורך. אתה לא צריך לעשות כלום, הוא מסתדר לבד.
@@ -151,6 +153,12 @@ CLAUDE.md     הוראות ניתוב מוטמעות ל-Claude Code עצמו
 
 ---
 
+## פיתוח ובדיקות
+
+הבדיקות רצות בלי אולמה ובלי מפתח API. איך מריצים ואיך תורמים: [CONTRIBUTING.md](CONTRIBUTING.md)
+
+---
+
 ## רישיון
 
-MIT
+[MIT](LICENSE)

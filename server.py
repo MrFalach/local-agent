@@ -93,6 +93,10 @@ app = Server("local-agent")
 
 CFG = config.load()
 
+# CFG.timeout הוא הזמן לשלב אחד. המסלול הארוך ביותר הוא chain עם נפילה לענן:
+# תכנון, ניסיון מקומי, ענן. דדליין של שלב אחד היה קוטע את הנפילה לענן לפני שהתחילה.
+_MAX_STEPS = 3
+
 # מיפוי: שם כלי → (מפתח ארגומנט, ספק מאולץ או None לניתוב אוטומטי)
 TOOL_MAP = {
     "dev":   ("task",     None),
@@ -273,11 +277,11 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     try:
         result = await asyncio.wait_for(
             asyncio.to_thread(_run, prompt, files, name, forced),
-            timeout=CFG.timeout,
+            timeout=CFG.timeout * _MAX_STEPS,
         )
     except asyncio.TimeoutError:
         # timeout מקומי קצר משמעו שכנראה קרה swap — הסבר ובקש כפיית ענן.
-        result = (f"[TIMEOUT] חריגה מ-{CFG.timeout:.0f} שניות. "
+        result = (f"[TIMEOUT] חריגה מ-{CFG.timeout * _MAX_STEPS:.0f} שניות. "
                   f"ייתכן שהמודל המקומי נטען מהדיסק — נסה שוב, או השתמש ב-cloud() למשימה זו.")
     except Exception as e:
         result = f"[ERROR] {e}"

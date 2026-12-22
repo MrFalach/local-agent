@@ -21,6 +21,7 @@ import ollama
 from dotenv import load_dotenv
 
 import config
+from router import _matched_signals
 
 # path מפורש לתיקיית הסקריפט — לא ל-cwd. ה-MCP server נרשם גלובלית (~/.claude.json
 # עם נתיב מוחלט), ואז ה-cwd בזמן ריצה הוא תיקיית הפרויקט שבו קלוד קוד נפתח, לא
@@ -33,10 +34,10 @@ CODE_SYSTEM_PROMPT = (
     "Just the raw code block."
 )
 
-CODE_KEYWORDS = {
+CODE_KEYWORDS = [
     "write", "generate", "create", "refactor",
     "כתוב", "צור", "שלד", "scaffold", "stub", "test",
-}
+]
 
 # keep_alive=-1 → אולמה שומר את המודל טעון ללא הגבלת זמן (מודל תושב יחיד).
 _KEEP_ALIVE = -1
@@ -65,7 +66,8 @@ def _get_anthropic() -> anthropic.Anthropic:
 
 
 def _is_code_task(prompt: str) -> bool:
-    return any(k in prompt.lower() for k in CODE_KEYWORDS)
+    # מילים שלמות בלבד: "test" לא אמור להיתפס בתוך "latest".
+    return bool(_matched_signals(prompt.lower(), CODE_KEYWORDS))
 
 
 def ask_local(prompt: str, cfg: config.Config) -> ProviderResult:
@@ -191,6 +193,14 @@ def chain(prompt: str, cfg: config.Config, context: str | None = None) -> Provid
         f"APPROVED PLAN (follow it, and match the existing code's style/conventions):\n{plan.text}"
     )
     body = ask_local_with_fallback(gen_prompt, cfg)
+
+    # המקומי נכשל והענן כתב גם את הגוף: סופרים את שתי הקריאות, ומדווחים "cloud"
+    # כדי ש-stats() יראה את הנפילה ואת העלות האמיתית.
+    if body.provider == "cloud":
+        body.in_tokens += plan.in_tokens
+        body.out_tokens += plan.out_tokens
+        body.cached_tokens += plan.cached_tokens
+        return body
 
     # Only cloud (planning) tokens are counted for cost — local generation is free.
     return ProviderResult(

@@ -80,7 +80,7 @@ def stats() -> str:
     # שלא תוכנן, וחשוב לדעת עליו כדי לכייל את הסף נכון.
     fallbacks = sum(
         1 for r in rows
-        if r.get("routed_as") == "local" and r.get("provider") not in (None, "local")
+        if r.get("ok", True) and r.get("routed_as") in ("local", "chain") and r.get("provider") == "cloud"
     )
 
     lines_out = [
